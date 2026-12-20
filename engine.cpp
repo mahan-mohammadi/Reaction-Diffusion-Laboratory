@@ -2,6 +2,9 @@
 #include <cmath>
 #include <vector>
 extern "C" {
+#if defined(_WIN32)
+__declspec(dllexport)
+#endif
 void evolve(float* u,float* v,int w,int h,float du,float dv,float f,float k,float dt,int steps,int bc){
  std::vector<float> a(w*h),b(w*h); float *p=u,*q=v,*r=a.data(),*s=b.data();
  auto idx=[&](int x,int n){if(bc==0)return (x+n)%n; if(bc==1)return std::clamp(x,0,n-1); return x;};

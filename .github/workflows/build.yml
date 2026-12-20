@@ -35,6 +35,12 @@ jobs:
         run: g++ --version
       - name: Install build dependencies
         run: python -m pip install -r requirements-build.txt
+      - name: Verify Windows native library
+        if: runner.os == 'Windows'
+        run: |
+          python build.py
+          objdump -p engine.dll | Select-String "DLL Name"
+          python -c "import lab; lab.engine(); print('Native DLL loaded successfully')"
       - name: Build, test and package
         run: python package.py
       - uses: actions/upload-artifact@v4
