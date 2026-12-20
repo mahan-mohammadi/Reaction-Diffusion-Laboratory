@@ -1,10 +1,10 @@
-import ctypes as C, pathlib, platform, json, time, tkinter as tk
+import ctypes as C, pathlib, platform, json, time, sys, tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image, ImageTk
 import imageio.v2 as imageio
-ROOT=pathlib.Path(__file__).resolve().parent
+ROOT=pathlib.Path(getattr(sys, "_MEIPASS", pathlib.Path(__file__).resolve().parent))
 LIB=ROOT/({'Windows':'engine.dll','Darwin':'engine.dylib'}.get(platform.system(),'engine.so'))
 DEFAULT=dict(du=.16,dv=.08,feed=.035,kill=.062,dt=1.,steps=8,size=256,seed=42,initial='Central square',boundary='Periodic',palette='Ocean')
 PRESETS={'Coral':(.0545,.062),'Mitosis':(.0367,.0649),'Worms':(.078,.061),'Spots':(.035,.065),'Maze':(.029,.057),'Default':(.035,.062)}
