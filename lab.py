@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from PIL import Image, ImageTk
 import imageio.v2 as imageio
+from research import Backend, SweepWindow, VolumeWindow, OfflineWindow
 ROOT=pathlib.Path(getattr(sys, "_MEIPASS", pathlib.Path(__file__).resolve().parent))
 LIB=ROOT/({'Windows':'engine.dll','Darwin':'engine.dylib'}.get(platform.system(),'engine.so'))
 DEFAULT=dict(du=.16,dv=.08,feed=.035,kill=.062,dt=1.,steps=8,size=256,seed=42,initial='Central square',boundary='Periodic',palette='Ocean')
@@ -13,17 +14,17 @@ COLORS={'Ocean':[(7,13,27),(24,75,120),(36,205,190),(240,255,225)],'Ember':[(15,
 def engine():
  lib=C.CDLL(str(LIB)); fn=lib.evolve; ptr=np.ctypeslib.ndpointer(dtype=np.float32,ndim=2,flags='C_CONTIGUOUS'); fn.argtypes=[ptr,ptr,C.c_int,C.c_int]+[C.c_float]*5+[C.c_int,C.c_int];fn.restype=None;return fn
 
-def validate(p):
+def validate(p, max_size=1024):
  for key in ['du','dv','feed','kill','dt']:
   p[key]=float(p[key]); assert np.isfinite(p[key]) and p[key]>=0,key
  for key in ['size','seed','steps']: p[key]=int(p[key])
- assert 64<=p['size']<=1024 and 1<=p['steps']<=100 and 0<=p['seed']<2**32,'Grid 64–1024, steps 1–100, seed nonnegative 32-bit'
+ assert 64<=p['size']<=max_size and 1<=p['steps']<=100 and 0<=p['seed']<2**32,f'Grid 64–{max_size}, steps 1–100, seed nonnegative 32-bit'
  assert 0<p['dt']<=1 and max(p['du'],p['dv'])*p['dt']<=.25,'Require 0 < dt ≤ 1 and D × dt ≤ 0.25'
  assert p['feed']<=.2 and p['kill']<=.2,'Feed/kill must be ≤ 0.2'
  assert p['initial'] in INITIAL and p['boundary'] in BOUND and p['palette'] in PALETTES,'Unknown option'
  return p
 class Experiment:
- def __init__(self,p): self.p=validate(dict(p)); self.reset()
+ def __init__(self,p,max_size=1024): self.p=validate(dict(p),max_size); self.reset()
  def reset(self):
   p=self.p;n=p['size']; rng=np.random.default_rng(p['seed']);self.u=np.ones((n,n),np.float32);self.v=np.zeros_like(self.u);y,x=np.ogrid[:n,:n]; c=n//2; r=max(3,n//12); kind=p['initial']; mask=np.zeros((n,n),bool)
   if kind=='Central square': mask=(abs(x-c)<r)&(abs(y-c)<r)
@@ -40,9 +41,10 @@ class Experiment:
   z=np.clip(np.nan_to_num(self.v)*2.5,0,1); colors=np.array(COLORS[self.p['palette']]); lut=np.stack([np.interp(np.arange(256),np.linspace(0,255,len(colors)),colors[:,i]) for i in range(3)],axis=1).astype('uint8');return lut[(z*255).astype('uint8')]
 class App:
  def __init__(self,root):
-  self.root=root;root.title('Morphogenesis / Reaction–Diffusion Laboratory');root.geometry('1280x820');root.minsize(850,600);self.fn=engine();self.pool=ThreadPoolExecutor(max_workers=4);self.exps=[];self.cards=[];self.active=0;self.running=True;self.writer=None;self.record_path=None;self.record_size=None;self.next_frame=0;self.busy=None;self.closing=False
+  self.root=root;root.title('Morphogenesis / Reaction–Diffusion Laboratory');root.geometry('1280x820');root.minsize(850,600);self.fn=Backend('CPU');self.tools=[];self.backend_var=tk.StringVar(value='CPU');self.pool=ThreadPoolExecutor(max_workers=4);self.exps=[];self.cards=[];self.active=0;self.running=True;self.writer=None;self.record_path=None;self.record_size=None;self.next_frame=0;self.busy=None;self.closing=False
   style=ttk.Style();style.theme_use('clam');style.configure('TButton',padding=5);style.configure('TLabel',padding=2)
   outer=ttk.Frame(root,padding=10);outer.pack(fill='both',expand=True);bar=ttk.Frame(outer);bar.pack(fill='x');ttk.Label(bar,text='MORPHOGENESIS  /  GRAY–SCOTT LAB',font=('TkDefaultFont',16,'bold')).pack(side='left');self.runbtn=ttk.Button(bar,text='Pause',command=self.toggle);self.runbtn.pack(side='right');ttk.Button(bar,text='Single step',command=self.single).pack(side='right');
+  tools=ttk.Frame(outer);tools.pack(fill='x',pady=4);ttk.Label(tools,text='Compute backend:').pack(side='left');backend_box=ttk.Combobox(tools,textvariable=self.backend_var,values=['CPU','Auto','OpenCL'],state='readonly',width=11);backend_box.pack(side='left');backend_box.bind('<<ComboboxSelected>>',lambda _:self.change_backend());ttk.Button(tools,text='Sweep / phase diagram',command=lambda:SweepWindow(self)).pack(side='left');ttk.Button(tools,text='3D volume',command=lambda:VolumeWindow(self)).pack(side='left');ttk.Button(tools,text='Offline video',command=lambda:OfflineWindow(self)).pack(side='left');
   body=ttk.Frame(outer);body.pack(fill='both',expand=True,pady=8);left=ttk.Frame(body,width=270);left.pack(side='left',fill='y',padx=(0,12));self.views=ttk.Frame(body);self.views.pack(side='left',fill='both',expand=True);self.vars={}
   ttk.Label(left,text='ACTIVE EXPERIMENT',font=('TkDefaultFont',11,'bold')).pack(anchor='w');self.selection=ttk.Combobox(left,state='readonly');self.selection.pack(fill='x');self.selection.bind('<<ComboboxSelected>>',lambda _:self.select(self.selection.current()))
   line=ttk.Frame(left);line.pack(fill='x');ttk.Button(line,text='+ Clone',command=self.clone).pack(side='left',expand=True,fill='x');ttk.Button(line,text='Remove',command=self.remove).pack(side='left',expand=True,fill='x')
@@ -51,13 +53,22 @@ class App:
    row=ttk.Frame(left);row.pack(fill='x',pady=2);ttk.Label(row,text=label,width=17).pack(side='left');var=tk.StringVar();self.vars[key]=var;opts={'initial':INITIAL,'boundary':BOUND,'palette':PALETTES}.get(key);widget=ttk.Combobox(row,textvariable=var,values=opts,state='readonly',width=16) if opts else ttk.Entry(row,textvariable=var,width=17);widget.pack(side='right',fill='x',expand=True)
   for label,cb in [('Apply parameters live',self.apply),('Reset selected',self.reset),('Reset all experiments',self.reset_all),('Save parameter set / comparison',self.save),('Load parameter set / comparison',self.load),('Export PNG comparison',self.photo),('Start / stop MP4 recording',self.video)]:ttk.Button(left,text=label,command=cb).pack(fill='x',pady=2)
   ttk.Label(left,text='Click or drag a view to seed V.\nClick a view to select it.\nUp to 4 simultaneous experiments.',wraplength=260).pack(anchor='w',pady=6);self.status=ttk.Label(outer,text='Ready');self.status.pack(fill='x');self.exps=[Experiment(DEFAULT)];self.rebuild();self.select(0);root.protocol('WM_DELETE_WINDOW',self.close);root.after(20,self.tick)
+ def change_backend(self):
+  try:
+   self.guard();new=Backend(self.backend_var.get());self.fn.close();self.fn=new
+  except Exception as err:
+   self.backend_var.set(self.fn.mode);messagebox.showerror("Backend unavailable",str(err))
  def guard(self):
   if self.busy is not None:
-   for f in self.busy:f.result()
-   self.busy=None
+   futures=self.busy;self.busy=None;error=None
+   for f in futures:
+    try:f.result()
+    except Exception as exc:error=exc
+   if error:raise error
  def select(self,i):
   self.active=i;self.selection.current(i)
-  for k,v in self.exps[i].p.items():self.vars[k].set(str(v))
+  for k,v in self.exps[i].p.items():
+   if k in self.vars:self.vars[k].set(str(v))
  def rebuild(self):
   for c in self.views.winfo_children():c.destroy()
   self.cards=[];n=len(self.exps);cols=1 if n==1 else 2
@@ -135,12 +146,20 @@ class App:
    now=time.monotonic()
    if self.writer and now>=self.next_frame:
     self.writer.append_data(np.asarray(self.composite().resize(self.record_size)));self.next_frame=now+.05
-   self.status.config(text=f'{"Running" if self.running else "Paused"}  |  {len(self.exps)} experiments  |  {"Recording MP4" if self.writer else "Not recording"}')
+   self.status.config(text=f'{"Running" if self.running else "Paused"}  |  {len(self.exps)} experiments  |  {self.fn.description}  |  {"Recording MP4" if self.writer else "Not recording"}')
    if self.running:self.busy=[self.pool.submit(e.advance,self.fn) for e in self.exps]
   except Exception as err:self.running=False;self.busy=None;self.stop_video();self.status.config(text=f'Error: {err}');self.runbtn.config(text='Resume')
   self.root.after(30,self.tick)
- def close(self):self.closing=True;self.guard();self.stop_video();self.pool.shutdown();self.root.destroy()
+ def close(self):
+  self.closing=True
+  for tool in self.tools:
+   if not tool.closed:tool.close()
+  try:self.guard()
+  except Exception:pass
+  self.stop_video();self.pool.shutdown();self.fn.close();self.root.destroy()
+
 if __name__=='__main__':
+ sys.modules['lab']=sys.modules[__name__]
  root=tk.Tk()
  if not LIB.exists():messagebox.showerror('Engine missing','Run python build.py first');root.destroy()
  else:App(root);root.mainloop()

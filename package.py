@@ -8,7 +8,7 @@ arch = {'AMD64':'x86_64','aarch64':'arm64'}.get(platform.machine(),platform.mach
 name = 'Morphogenesis'
 lib = {'Windows':'engine.dll','Darwin':'engine.dylib','Linux':'engine.so'}[system]
 subprocess.check_call([sys.executable,'build.py'])
-subprocess.check_call([sys.executable,'-m','unittest','-v','test_engine'])
+subprocess.check_call([sys.executable,'-m','unittest','-v','test_engine','test_research'])
 cmd = [sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir','--windowed','--name',name,'--add-binary',f'{lib}:.','--collect-all','imageio_ffmpeg','--hidden-import','imageio.plugins.ffmpeg','lab.py']
 subprocess.check_call(cmd)
 out = ROOT/'packages'; out.mkdir(exist_ok=True)
